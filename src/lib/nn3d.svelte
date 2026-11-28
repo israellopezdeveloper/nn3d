@@ -25,6 +25,7 @@
       neuronInColor: props.neuronInColor,
       neuronFogColor: props.neuronFogColor,
       lineColor: props.lineColor,
+      pulseColor: props.pulseColor,
       highlightColor: props.highlightColor,
       neuronSpacing: props.neuronSpacing,
       layerSpacing: props.layerSpacing,

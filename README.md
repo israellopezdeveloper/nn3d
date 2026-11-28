@@ -10,6 +10,7 @@ Its core is framework-agnostic (`SceneManager`), and it ships a ready-to-use **S
 ## Features
 
 - 🧠 3D visualization of model → layer → neuron hierarchies
+- ⚛️ Neurons drawn as atoms (nucleus, optionally with a logo, and orbiting electrons); connections carry electric pulses that fire asynchronously
 - 🎥 Smooth camera navigation, by click or programmatically (`goto`, `back`)
 - 🖱️ Selection and hover callbacks at every level
 - 🏷️ Optional context-aware labels
@@ -108,15 +109,21 @@ interface LayerNode {
   id: string;
   label: string;
   neurons: NeuronNode[];
+  image?: string; // shown on the nucleus of its neurons
 }
 interface NeuronNode {
   id: string;
   label: string;
+  image?: string; // overrides the layer's image
 }
 ```
 
 Model ids must be unique. Layer ids only need to be unique **within their
 model**, and neuron ids within their layer.
+
+`image` puts a picture (e.g. a company or project logo) on the front of each
+atom's nucleus, on a light badge. Cross-origin URLs must send CORS headers;
+if an image fails to load, the nucleus keeps its plain colour.
 
 ## Interaction
 
@@ -153,16 +160,17 @@ array) or any visual prop rebuilds the scene; callbacks can change freely.
 | ---------------- | --------------------------- | ------------ | ---------------------------------------------------- |
 | `models`         | `ModelNode[]`               | —            | Data to render (required)                            |
 | `background`     | `string`                    | —            | Image URL drawn on a plane behind the networks       |
-| `neuronOutColor` | `ColorValue`                | `0x0033ff`   | Outer sphere of each neuron                          |
-| `neuronInColor`  | `ColorValue`                | `0x66ccff`   | Small orbiting inner sphere                          |
-| `neuronFogColor` | `ColorValue`                | `0x0088ff`   | Translucent halo around each neuron                  |
+| `neuronOutColor` | `ColorValue`                | `0x0033ff`   | Nucleus of atoms without an `image`                  |
+| `neuronInColor`  | `ColorValue`                | `0x66ccff`   | Electron orbits and electrons                        |
+| `neuronFogColor` | `ColorValue`                | `0x0088ff`   | Translucent halo around each atom                    |
 | `lineColor`      | `ColorValue`                | `0x6ae3ff`   | Connections between layers                           |
+| `pulseColor`     | `ColorValue`                | `0x9fefff`   | Electric pulses travelling along the connections     |
 | `highlightColor` | `ColorValue`                | `0x00aaff`   | Box shown when hovering a model or layer             |
 | `neuronSpacing`  | `number`                    | `1.8`        | Distance between neurons of a layer                  |
 | `layerSpacing`   | `number`                    | `2.5`        | Distance between layers                              |
 | `modelGap`       | `number`                    | `10`         | Gap between models in the overview                   |
 | `showLabels`     | `boolean`                   | `false`      | Show labels for the nodes relevant to the view       |
-| `reducedMotion`  | `boolean`                   | OS setting   | Disable idle animations and camera tweens            |
+| `reducedMotion`  | `boolean`                   | OS setting   | Static atoms, no pulses and no camera tweens         |
 | `ariaLabel`      | `string`                    | generic text | Accessible description of the canvas                 |
 | `class`, `style` | `string`                    | —            | Passed to the wrapper element                        |
 

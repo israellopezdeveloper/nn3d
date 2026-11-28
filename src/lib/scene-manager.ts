@@ -168,6 +168,7 @@ export class SceneManager {
           "neuronInColor",
           "neuronFogColor",
           "lineColor",
+          "pulseColor",
           "highlightColor",
           "neuronSpacing",
           "layerSpacing",
@@ -247,6 +248,7 @@ export class SceneManager {
       o.neuronOutColor,
       o.neuronInColor,
       o.neuronFogColor,
+      o.pulseColor,
     );
     this.resources = resources;
 

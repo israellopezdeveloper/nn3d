@@ -12,12 +12,19 @@ export type CameraMode =
 export interface NeuronNode {
   id: string;
   label: string;
+  /**
+   * Image (URL) shown on the atom's nucleus, e.g. a logo. Defaults to the
+   * parent layer's `image`. Cross-origin URLs must send CORS headers.
+   */
+  image?: string;
 }
 
 export interface LayerNode {
   id: string;
   label: string;
   neurons: NeuronNode[];
+  /** Image (URL) shown on the nucleus of every neuron without its own. */
+  image?: string;
 }
 
 export interface ModelNode {
@@ -50,14 +57,16 @@ export interface Nn3dVisualOptions {
   /** URL of an image drawn on a plane behind the networks. */
   background?: string;
 
-  /** Colour of the outer neuron sphere. */
+  /** Colour of the nucleus of atoms without an `image`. */
   neuronOutColor?: ColorValue;
-  /** Colour of the small orbiting inner sphere. */
+  /** Colour of the electron orbits and electrons. */
   neuronInColor?: ColorValue;
-  /** Colour of the translucent halo around each neuron. */
+  /** Colour of the translucent halo around each atom. */
   neuronFogColor?: ColorValue;
   /** Colour of the connections between layers. */
   lineColor?: ColorValue;
+  /** Colour of the electric pulses travelling along the connections. */
+  pulseColor?: ColorValue;
   /** Colour of the box shown when hovering a model or a layer. */
   highlightColor?: ColorValue;
 
@@ -109,6 +118,7 @@ export const DEFAULTS = {
   neuronInColor: 0x66ccff,
   neuronFogColor: 0x0088ff,
   lineColor: 0x6ae3ff,
+  pulseColor: 0x9fefff,
   highlightColor: 0x00aaff,
   neuronSpacing: 1.8,
   layerSpacing: 2.5,
@@ -139,6 +149,7 @@ export function resolveOptions(opts: Nn3dVisualOptions): ResolvedOptions {
     neuronInColor: opts.neuronInColor ?? DEFAULTS.neuronInColor,
     neuronFogColor: opts.neuronFogColor ?? DEFAULTS.neuronFogColor,
     lineColor: opts.lineColor ?? DEFAULTS.lineColor,
+    pulseColor: opts.pulseColor ?? DEFAULTS.pulseColor,
     highlightColor: opts.highlightColor ?? DEFAULTS.highlightColor,
     neuronSpacing: opts.neuronSpacing ?? DEFAULTS.neuronSpacing,
     layerSpacing: opts.layerSpacing ?? DEFAULTS.layerSpacing,
