@@ -2,166 +2,140 @@ import * as THREE from "three";
 import gsap from "gsap";
 import type { CameraMode } from "$lib/types";
 
-type CameraRigOptions = {
-  rootGroup: THREE.Group;
+export interface CameraRigOptions {
+  rootGroup: THREE.Object3D;
   viewportWidth: number;
   viewportHeight: number;
-
   fov?: number;
   near?: number;
   far?: number;
+  initialPosition?: THREE.Vector3Like;
+  /** Jump instead of animating camera moves. */
+  reducedMotion?: boolean;
+}
 
-  initialPosition?: THREE.Vector3 | { x: number; y: number; z: number };
+/** Fraction of the viewport the focused box should fill. */
+const FILL_RATIO = 0.7;
+const MOVE_DURATION = 0.6;
+
+/**
+ * Elevation of the camera relative to the focused object, in degrees.
+ * Negative values place the camera below the target, looking up.
+ */
+const ELEVATION_BY_MODE: Record<CameraMode, number> = {
+  overview: 0,
+  modelFocus: -30,
+  layerFocus: -50,
+  neuronFocus: -60,
 };
 
 export class CameraRig {
-  public camera: THREE.PerspectiveCamera;
+  readonly camera: THREE.PerspectiveCamera;
 
-  private readonly ZOOM_PERCENTAGE = 0.7;
+  private readonly rootGroup: THREE.Object3D;
+  private readonly targetLookAt = new THREE.Vector3();
+  reducedMotion: boolean;
 
-  private targetLookAt: THREE.Vector3;
-  private rootGroup: THREE.Group;
+  constructor(options: CameraRigOptions) {
+    const {
+      rootGroup,
+      viewportWidth,
+      viewportHeight,
+      fov = 50,
+      near = 0.1,
+      far = 2000,
+      initialPosition = { x: 0, y: 0, z: 10 },
+      reducedMotion = false,
+    } = options;
 
-  private readonly MOVE_DURATION = 0.6;
-  private readonly TILT_DURATION = 0.6;
+    this.rootGroup = rootGroup;
+    this.reducedMotion = reducedMotion;
 
-  constructor(camera: THREE.PerspectiveCamera, rootGroup: THREE.Group);
-  constructor(options: CameraRigOptions);
-  constructor(
-    cameraOrOptions: THREE.PerspectiveCamera | CameraRigOptions,
-    rootGroup?: THREE.Group,
-  ) {
-    if (cameraOrOptions instanceof THREE.PerspectiveCamera) {
-      if (!rootGroup) {
-        throw new Error(
-          "CameraRig: rootGroup is required when passing a camera.",
-        );
-      }
-      this.camera = cameraOrOptions;
-      this.rootGroup = rootGroup;
-    } else {
-      const {
-        rootGroup: rg,
-        viewportWidth,
-        viewportHeight,
-        fov = 50,
-        near = 0.1,
-        far = 2000,
-        initialPosition = { x: 0, y: 0, z: 10 },
-      } = cameraOrOptions;
-
-      this.rootGroup = rg;
-
-      const w = Math.max(viewportWidth, 1);
-      const h = Math.max(viewportHeight, 1);
-      const aspect = w / h;
-
-      this.camera = new THREE.PerspectiveCamera(fov, aspect, near, far);
-
-      if (initialPosition instanceof THREE.Vector3) {
-        this.camera.position.copy(initialPosition);
-      } else {
-        this.camera.position.set(
-          initialPosition.x,
-          initialPosition.y,
-          initialPosition.z,
-        );
-      }
-    }
-
-    this.targetLookAt = new THREE.Vector3(0, 0, 0);
+    this.camera = new THREE.PerspectiveCamera(
+      fov,
+      aspectOf(viewportWidth, viewportHeight),
+      near,
+      far,
+    );
+    this.camera.position.copy(initialPosition);
     this.camera.lookAt(this.targetLookAt);
+  }
+
+  resize(viewportWidth: number, viewportHeight: number): void {
+    this.camera.aspect = aspectOf(viewportWidth, viewportHeight);
     this.camera.updateProjectionMatrix();
   }
 
-  public resize(viewportWidth: number, viewportHeight: number) {
-    const w = Math.max(viewportWidth, 1);
-    const h = Math.max(viewportHeight, 1);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+  focusOverview(object?: THREE.Object3D): void {
+    this.focus(object ?? this.rootGroup, "overview");
   }
 
-  public focusOverview(object?: THREE.Object3D) {
-    const box = new THREE.Box3().setFromObject(object ?? this.rootGroup);
-    this.zoomToBox(box, "overview");
-  }
-
-  public focusOnObject(object: THREE.Object3D, mode: CameraMode) {
+  focus(object: THREE.Object3D, mode: CameraMode): void {
+    object.updateWorldMatrix(true, true);
     const box = new THREE.Box3().setFromObject(object);
+    if (box.isEmpty()) {
+      box.setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(1, 1, 1));
+    }
     this.zoomToBox(box, mode);
   }
 
-  public update(_deltaSeconds: number) {
+  /** Must be called every frame: keeps the camera aimed at its target. */
+  update(): void {
     this.camera.lookAt(this.targetLookAt);
   }
 
-  private zoomToBox(box: THREE.Box3, mode: CameraMode) {
-    const center = new THREE.Vector3();
-    box.getCenter(center);
+  dispose(): void {
+    gsap.killTweensOf(this.camera.position);
+    gsap.killTweensOf(this.targetLookAt);
+  }
 
-    const size = new THREE.Vector3();
-    box.getSize(size);
+  private zoomToBox(box: THREE.Box3, mode: CameraMode): void {
+    const center = box.getCenter(new THREE.Vector3());
+    const size = box.getSize(new THREE.Vector3());
 
-    const eps = 1e-6;
-    size.x = Math.max(size.x, eps);
-    size.y = Math.max(size.y, eps);
-    size.z = Math.max(size.z, eps);
+    const halfTan = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const fitHeight = Math.max(size.y, 1e-6) / 2 / halfTan;
+    const fitWidth =
+      Math.max(size.x, 1e-6) / 2 / (halfTan * this.camera.aspect);
+    const distance = Math.max(fitHeight, fitWidth) / FILL_RATIO;
 
-    // 1) Distancia para encuadrar (sin tilt del mundo)
-    const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const halfTan = Math.tan(fovRad / 2);
-
-    const fitHeightDistance = size.y / 2 / halfTan;
-    const fitWidthDistance = size.x / 2 / (halfTan * this.camera.aspect);
-
-    let distance = Math.max(fitHeightDistance, fitWidthDistance);
-    distance = distance / this.ZOOM_PERCENTAGE;
-
-    // 2) Tilt = pitch de cámara (rotación X)
-    const pitch = this.pitchRadForMode(mode);
-
-    // 3) Colocamos la cámara “detrás” del centro según el pitch.
-    const dirToCamera = new THREE.Vector3(
+    const elevation = THREE.MathUtils.degToRad(ELEVATION_BY_MODE[mode]);
+    const offset = new THREE.Vector3(
       0,
-      -Math.sin(pitch),
-      Math.cos(pitch),
-    ).normalize();
-    const targetPos = center.clone().add(dirToCamera.multiplyScalar(distance));
+      Math.sin(elevation),
+      Math.cos(elevation),
+    ).multiplyScalar(distance);
+    const position = center.clone().add(offset);
 
-    // 4) Animaciones: posición + objetivo + pitch de cámara
-    gsap.to(this.camera.position, {
-      x: targetPos.x,
-      y: targetPos.y,
-      z: targetPos.z,
-      duration: this.MOVE_DURATION,
+    if (this.reducedMotion) {
+      gsap.killTweensOf(this.camera.position);
+      gsap.killTweensOf(this.targetLookAt);
+      this.camera.position.copy(position);
+      this.targetLookAt.copy(center);
+      this.update();
+      return;
+    }
+
+    const tween = {
+      duration: MOVE_DURATION,
       ease: "power1.inOut",
-      overwrite: "auto",
+      overwrite: true,
+    } as const;
+    gsap.to(this.camera.position, {
+      x: position.x,
+      y: position.y,
+      z: position.z,
+      ...tween,
     });
-
     gsap.to(this.targetLookAt, {
       x: center.x,
       y: center.y,
       z: center.z,
-      duration: this.MOVE_DURATION,
-      ease: "power1.inOut",
-      overwrite: "auto",
-    });
-
-    gsap.to(this.camera.rotation, {
-      x: pitch,
-      duration: this.TILT_DURATION,
-      ease: "power1.inOut",
-      overwrite: "auto",
+      ...tween,
     });
   }
+}
 
-  private pitchRadForMode(mode: CameraMode): number {
-    const pitchByMode: Record<CameraMode, number> = {
-      overview: 0,
-      modelFocus: -THREE.MathUtils.degToRad(-30),
-      layerFocus: -THREE.MathUtils.degToRad(-50),
-      neuronFocus: -THREE.MathUtils.degToRad(-60),
-    };
-    return pitchByMode[mode];
-  }
+function aspectOf(width: number, height: number): number {
+  return Math.max(width, 1) / Math.max(height, 1);
 }

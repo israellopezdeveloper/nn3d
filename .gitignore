@@ -74,3 +74,6 @@ Thumbs.db
 .temp/
 tmp/
 
+
+# Playwright MCP artefacts
+.playwright-mcp/

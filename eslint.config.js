@@ -20,11 +20,15 @@ export default defineConfig(
   ...svelte.configs.prettier,
   {
     languageOptions: {
-      globals: { ...globals.browser, ...globals.node }
+      globals: { ...globals.browser, ...globals.node },
+      parserOptions: {
+        projectService: { allowDefaultProject: ['vitest.setup.ts'] },
+        tsconfigRootDir: import.meta.dirname
+      }
     },
     rules: {
-      // typescript-eslint strongly recommend that you do not use the no-undef lint rule on TypeScript projects.
-      // see: https://typescript-eslint.io/troubleshooting/faqs/eslint/#i-get-errors-from-the-no-undef-rule-about-global-variables-not-being-defined-even-though-there-are-no-typescript-errors
+      // typescript-eslint recommends disabling no-undef on TS projects:
+      // https://typescript-eslint.io/troubleshooting/faqs/eslint/
       'no-undef': 'off',
       'no-console': ['error', { allow: ['warn', 'error'] }],
       '@typescript-eslint/no-explicit-any': 'error',
@@ -57,6 +61,18 @@ export default defineConfig(
         parser: ts.parser,
         svelteConfig
       }
+    }
+  },
+  {
+    // Plain JS config files are not part of the TS project.
+    files: ['**/*.js'],
+    ...ts.configs.disableTypeChecked
+  },
+  {
+    files: ['src/tests/**'],
+    rules: {
+      '@typescript-eslint/explicit-function-return-type': 'off',
+      '@typescript-eslint/no-non-null-assertion': 'off'
     }
   }
 );

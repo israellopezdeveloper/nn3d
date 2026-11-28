@@ -1,88 +1,56 @@
 import * as THREE from "three";
-import gsap from "gsap";
-import type { NeuronNode } from "$lib/types";
-import { Hoverable } from "$lib/objects/InteractiveObject";
+import type { ColorValue, NeuronNode } from "$lib/types";
+import { Hoverable } from "$lib/objects/hoverable";
 
-export class Neuron extends Hoverable {
-  private core: THREE.Mesh;
-  private fogSphere: THREE.Mesh;
-  private inner: THREE.Mesh;
+const CORE_RADIUS = 0.35;
+const FOG_RADIUS = 0.55;
+const INNER_RADIUS = 0.08;
 
-  private readonly outColor: THREE.Color;
-  private readonly inColor: THREE.Color;
-  private readonly fogColor: THREE.Color;
+const ORBIT_RADIUS = 0.3;
+const ORBIT_PERIOD = 6; // seconds
+const BREATH_PERIOD = 2; // seconds (full in/out cycle)
 
-  private idleTl: gsap.core.Timeline | null = null;
+const FOG_BASE = 0.06;
+const FOG_BREATH = 0.02;
+const FOG_HOVER_BOOST = 0.08;
+const HOVER_SPEED = 12; // higher = snappier
 
-  declare userData: NeuronNode;
+/**
+ * Geometries and materials shared by every neuron built with the same
+ * colours. One instance per scene build; dispose it with the scene.
+ */
+export class NeuronResources {
+  readonly coreGeometry = new THREE.SphereGeometry(CORE_RADIUS, 20, 20);
+  readonly fogGeometry = new THREE.SphereGeometry(FOG_RADIUS, 20, 20);
+  readonly innerGeometry = new THREE.SphereGeometry(INNER_RADIUS, 10, 10);
+
+  readonly coreMaterial: THREE.MeshPhysicalMaterial;
+  readonly innerMaterial: THREE.MeshPhysicalMaterial;
+  readonly fogMaterial: THREE.MeshBasicMaterial;
 
   constructor(
-    node: NeuronNode,
-    neuronOutColor: THREE.Color | number = 0x0033ff,
-    neuronInColor: THREE.Color | number = 0x66ccff,
-    neuronFogColor: THREE.Color | number = 0x0088ff,
-    highlightColor: THREE.Color | number = 0x00aaff,
+    outColor: ColorValue,
+    inColor: ColorValue,
+    fogColor: ColorValue,
   ) {
-    super(highlightColor);
+    const out = new THREE.Color(outColor);
+    const inner = new THREE.Color(inColor);
 
-    this.name = node.id;
-    this.userData = node;
-
-    this.outColor =
-      neuronOutColor instanceof THREE.Color
-        ? neuronOutColor.clone()
-        : new THREE.Color(neuronOutColor);
-    this.inColor =
-      neuronInColor instanceof THREE.Color
-        ? neuronInColor.clone()
-        : new THREE.Color(neuronInColor);
-    this.fogColor =
-      neuronFogColor instanceof THREE.Color
-        ? neuronFogColor.clone()
-        : new THREE.Color(neuronFogColor);
-
-    // -------------------------------
-    // Esfera principal (núcleo)
-    // -------------------------------
-    const coreGeo = new THREE.SphereGeometry(0.35, 20, 20);
-    const coreMat = new THREE.MeshPhysicalMaterial({
-      color: this.outColor,
+    this.coreMaterial = new THREE.MeshPhysicalMaterial({
+      color: out,
       metalness: 0.85,
       roughness: 0.15,
       transparent: true,
       opacity: 0.7,
       clearcoat: 1,
       clearcoatRoughness: 0.1,
-      emissive: this.outColor,
+      emissive: out,
       emissiveIntensity: 1.5,
     });
 
-    this.core = new THREE.Mesh(coreGeo, coreMat);
-    this.add(this.core);
-
-    // -------------------------------
-    // Neblina exterior
-    // -------------------------------
-    const fogGeo = new THREE.SphereGeometry(0.55, 20, 20);
-    const fogMat = new THREE.MeshBasicMaterial({
-      color: this.fogColor,
-      transparent: true,
-      opacity: 0.06,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-    });
-
-    this.fogSphere = new THREE.Mesh(fogGeo, fogMat);
-    this.add(this.fogSphere);
-
-    // -------------------------------
-    // Núcleo interno (esfera secundaria)
-    // -------------------------------
-    const innerGeo = new THREE.SphereGeometry(0.08, 10, 10);
-    const innerMat = new THREE.MeshPhysicalMaterial({
-      color: this.inColor,
-      emissive: this.inColor,
+    this.innerMaterial = new THREE.MeshPhysicalMaterial({
+      color: inner,
+      emissive: inner,
       emissiveIntensity: 2,
       metalness: 0.8,
       roughness: 0.3,
@@ -90,89 +58,92 @@ export class Neuron extends Hoverable {
       opacity: 0.9,
     });
 
-    this.inner = new THREE.Mesh(innerGeo, innerMat);
-    this.add(this.inner);
-
-    // Arranca animaciones idle
-    this.startIdleAnimation();
+    // Template only: each neuron clones it because its opacity is animated.
+    this.fogMaterial = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(fogColor),
+      transparent: true,
+      opacity: FOG_BASE,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
   }
 
-  public getUserData(): NeuronNode {
+  dispose(): void {
+    this.coreGeometry.dispose();
+    this.fogGeometry.dispose();
+    this.innerGeometry.dispose();
+    this.coreMaterial.dispose();
+    this.innerMaterial.dispose();
+    this.fogMaterial.dispose();
+  }
+}
+
+export class Neuron extends Hoverable {
+  declare userData: NeuronNode;
+
+  private readonly inner: THREE.Mesh;
+  private readonly fogMaterial: THREE.MeshBasicMaterial;
+
+  private hoverTarget = 0;
+  private hoverAmount = 0;
+
+  constructor(
+    node: NeuronNode,
+    resources: NeuronResources,
+    private readonly reducedMotion = false,
+  ) {
+    super(null);
+
+    this.name = node.id;
+    this.userData = node;
+
+    this.add(new THREE.Mesh(resources.coreGeometry, resources.coreMaterial));
+
+    this.fogMaterial = resources.fogMaterial.clone();
+    this.add(new THREE.Mesh(resources.fogGeometry, this.fogMaterial));
+
+    this.inner = new THREE.Mesh(
+      resources.innerGeometry,
+      resources.innerMaterial,
+    );
+    this.add(this.inner);
+  }
+
+  getUserData(): NeuronNode {
     return this.userData;
   }
 
-  public onHoverIn(): void {
-    const fogMat = this.fogSphere.material as THREE.MeshBasicMaterial;
-    gsap.to(fogMat, {
-      opacity: 0.14,
-      duration: 0.18,
-      ease: "power2.out",
-      overwrite: true,
-    });
+  override onHoverIn(): void {
+    this.hoverTarget = 1;
   }
 
-  public onHoverOut(): void {
-    const fogMat = this.fogSphere.material as THREE.MeshBasicMaterial;
-    gsap.to(fogMat, {
-      opacity: 0.06,
-      duration: 0.22,
-      ease: "power2.out",
-      overwrite: true,
-    });
+  override onHoverOut(): void {
+    this.hoverTarget = 0;
   }
 
-  /**
-   * Importante: llama a esto cuando elimines la neurona del scene graph
-   * para evitar tweens vivos (memory leaks).
-   */
-  public dispose(): void {
-    this.idleTl?.kill();
-    this.idleTl = null;
+  tick(time: number, delta: number): void {
+    // Exponential smoothing towards the hover target.
+    const k = 1 - Math.exp(-HOVER_SPEED * delta);
+    this.hoverAmount += (this.hoverTarget - this.hoverAmount) * k;
 
-    // opcional: también puedes matar tweens sueltos por seguridad
-    gsap.killTweensOf(this.inner.position);
-    gsap.killTweensOf(this.fogSphere.material as THREE.MeshBasicMaterial);
+    let breath = 0;
+    if (!this.reducedMotion) {
+      const t = (time / ORBIT_PERIOD) * Math.PI * 2;
+      this.inner.position.set(
+        Math.cos(t * 2) * ORBIT_RADIUS,
+        Math.sin(t * 3) * ORBIT_RADIUS,
+        Math.sin(t * 4) * ORBIT_RADIUS,
+      );
+      breath = (1 - Math.cos((time / BREATH_PERIOD) * Math.PI * 2)) / 2;
+    }
+
+    this.fogMaterial.opacity =
+      FOG_BASE + FOG_BREATH * breath + FOG_HOVER_BOOST * this.hoverAmount;
   }
 
-  // ----------------- private -----------------
-
-  private startIdleAnimation(): void {
-    this.idleTl?.kill();
-
-    const base = this.inner.position.clone();
-
-    const state = { t: 0 }; // ángulo en radianes
-
-    this.idleTl = gsap.timeline({ repeat: -1 });
-
-    this.idleTl.to(state, {
-      t: Math.PI * 2,
-      duration: 6, // velocidad de órbita
-      ease: "none", // importante: velocidad constante
-      repeat: -1,
-      onUpdate: () => {
-        const r = 0.3; // radio
-
-        this.inner.position.set(
-          base.x + Math.cos(state.t * 2) * r,
-          base.y + Math.sin(state.t * 3) * r, // leve bobbing vertical opcional
-          base.z + Math.sin(state.t * 4) * r,
-        );
-      },
-    });
-
-    // breathing del fog sincronizado pero independiente
-    const fogMat = this.fogSphere.material as THREE.MeshBasicMaterial;
-    this.idleTl.to(
-      fogMat,
-      {
-        opacity: 0.08,
-        duration: 1.0,
-        ease: "sine.inOut",
-        repeat: -1,
-        yoyo: true,
-      },
-      0,
-    );
+  override dispose(): void {
+    super.dispose();
+    this.fogMaterial.dispose();
   }
 }
