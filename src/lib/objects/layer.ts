@@ -1,94 +1,72 @@
-import * as THREE from "three";
-import type { LayerNode } from "$lib/types";
-import { Neuron } from "$lib/objects/neuron";
-import { Hoverable } from "$lib/objects/InteractiveObject";
+import type { ColorValue, LayerNode } from "$lib/types";
+import { Neuron, type NeuronResources } from "$lib/objects/neuron";
+import { Hoverable } from "$lib/objects/hoverable";
+
+export interface LayerOptions {
+  /** Neurons of the widest layer in the model, so all layers align. */
+  maxNeurons: number;
+  neuronSpacing: number;
+  highlightColor: ColorValue;
+  resources: NeuronResources;
+  reducedMotion?: boolean;
+}
 
 export class Layer extends Hoverable {
-  public nn_neurons: Neuron[] = [];
-
-  private readonly maxNeurons: number;
-  private readonly neuronSpacing: number;
-
   declare userData: LayerNode;
 
-  constructor(
-    node: LayerNode,
-    maxNeurons: number,
-    neuronSpacing: number,
-    neuronOutColor: THREE.Color | number,
-    neuronInColor: THREE.Color | number,
-    neuronFogColor: THREE.Color | number,
-    highlightColor: THREE.Color | number = 0x00aaff,
-  ) {
-    super(highlightColor);
+  readonly nnNeurons: Neuron[] = [];
+
+  constructor(node: LayerNode, opts: LayerOptions) {
+    super(opts.highlightColor);
 
     this.name = node.id;
     this.userData = node;
 
-    this.maxNeurons = Math.max(1, maxNeurons);
-    this.neuronSpacing = neuronSpacing;
-
-    // Highlight / hitbox (invisible by default)
-    this.add(this.highlight);
-
-    // Create neurons
     for (const neuronNode of node.neurons) {
       const neuron = new Neuron(
         neuronNode,
-        neuronOutColor,
-        neuronInColor,
-        neuronFogColor,
+        opts.resources,
+        opts.reducedMotion ?? false,
       );
-      this.nn_neurons.push(neuron);
+      this.nnNeurons.push(neuron);
       this.add(neuron);
     }
 
-    // Layout
-    this.layoutNeuronsHorizontal();
+    this.layoutNeurons(Math.max(1, opts.maxNeurons), opts.neuronSpacing);
     this.fitHighlightToContent();
-  }
-
-  onHoverIn(): void {
-    this.highlight.visible = true;
-    this.highlight.castShadow = false;
-    this.highlight.receiveShadow = false;
-  }
-
-  onHoverOut(): void {
-    this.highlight.visible = false;
-    this.highlight.castShadow = false;
-    this.highlight.receiveShadow = false;
   }
 
   getUserData(): LayerNode {
     return this.userData;
   }
 
-  // ----------------- private helpers -----------------
+  findNeuron(id: string): Neuron | undefined {
+    return this.nnNeurons.find((n) => n.name === id);
+  }
+
+  tick(time: number, delta: number): void {
+    for (const n of this.nnNeurons) n.tick(time, delta);
+  }
+
+  override dispose(): void {
+    super.dispose();
+    for (const n of this.nnNeurons) n.dispose();
+  }
 
   /**
-   * Neuronas en línea horizontal.
-   * Importante: el "ancho" total se basa en maxNeurons para alinear capas.
+   * Neurons on a horizontal line, centred on X=0. The reserved width is
+   * based on `maxNeurons` so that every layer of a model has the same box.
    */
-  private layoutNeuronsHorizontal(): void {
-    const count = this.nn_neurons.length;
+  private layoutNeurons(maxNeurons: number, spacing: number): void {
+    const count = this.nnNeurons.length;
     if (count === 0) return;
 
-    // Ancho reservado por capa (constante para todas)
-    const reservedCount = this.maxNeurons;
-    const totalWidth = (reservedCount - 1) * this.neuronSpacing;
+    const totalWidth = (maxNeurons - 1) * spacing;
+    const usedWidth = (count - 1) * spacing;
+    const startX = -totalWidth / 2 + (totalWidth - usedWidth) / 2;
 
-    // centramos la capa en X=0 (desde -totalWidth/2 a +totalWidth/2)
-    // y colocamos las neuronas reales centradas dentro del ancho reservado.
-    const layerLeftX = -totalWidth / 2;
-
-    // Para que las neuronas reales queden centradas dentro del "grid" reservado:
-    const usedWidth = (count - 1) * this.neuronSpacing;
-    const offsetX = (totalWidth - usedWidth) / 2;
-
-    for (let i = 0; i < count; i++) {
-      const x = layerLeftX + offsetX + i * this.neuronSpacing;
-      this.nn_neurons[i].position.set(x, 0, 0);
-    }
+    this.nnNeurons.forEach((neuron, i) => {
+      neuron.position.set(startX + i * spacing, 0, 0);
+    });
   }
 }

@@ -5,175 +5,206 @@
 **nn3d** is a lightweight, interactive **3D neural network visualization component** built for modern frontend applications.  
 It is designed to visually represent hierarchical structures such as **models, layers, and neurons**, with smooth camera transitions and rich interaction callbacks.
 
-The library is framework-agnostic at its core, and integrates seamlessly with **Svelte / SvelteKit**.
+Its core is framework-agnostic (`SceneManager`), and it ships a ready-to-use **Svelte 5** component.
 
 ## Features
 
-- 🧠 3D visualization of neural network–like structures
-- 🎥 Smooth camera navigation between models, layers, and neurons
-- 🖱️ Click interaction at different hierarchy levels
-- 🎨 Customizable colors, spacing, and layout
-- ⚡ GPU-accelerated rendering (Three.js under the hood)
-- 🧩 Designed for composability and clean integration
+- 🧠 3D visualization of model → layer → neuron hierarchies
+- 🎥 Smooth camera navigation, by click or programmatically (`goto`, `back`)
+- 🖱️ Selection and hover callbacks at every level
+- 🏷️ Optional context-aware labels
+- 🎨 Customizable colors, spacing and layout; props are reactive
+- ♿ Keyboard (`Esc` goes up a level), ARIA label and `prefers-reduced-motion`
+- ⚡ Three.js under the hood, with shared GPU resources and a render loop that pauses when off-screen
+- 🧩 Framework-agnostic core (`SceneManager`) plus a Svelte 5 component
 
 ## Installation
 
 ```bash
-npm install @israellopezdeveloper/nn3d
+pnpm add @israellopezdeveloper/nn3d three gsap
+# or
+npm install @israellopezdeveloper/nn3d three gsap
 ```
 
-or
+`three`, `gsap` and `svelte` (5) are peer dependencies.
 
-```bash
-pnpm add @israellopezdeveloper/nn3d
-```
+## Usage (Svelte / SvelteKit)
 
-## Basic Usage (Svelte / SvelteKit)
+The component fills its parent, so give the parent a size.
 
-Below is a **minimal but complete example** showing how to mount the component, handle interactions, and programmatically navigate the scene.
-
-### Example
-
-```ts
+```svelte
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import favicon from '$lib/assets/favicon.svg';
-  import { models } from '$lib/model/nn';
-
   import {
     Nn3d,
-    type NeuronNode,
-    type LayerNode,
-    type ModelNode
-  } from '@israellopezdeveloper/nn3d';
+    type ModelNode,
+    type Nn3dInstance,
+  } from "@israellopezdeveloper/nn3d";
 
-  let nn: Nn3d;
+  const models: ModelNode[] = [
+    {
+      id: "works",
+      label: "Work",
+      layers: [
+        {
+          id: "indra",
+          label: "Indra",
+          neurons: [{ id: "ai", label: "AI modules" }],
+        },
+      ],
+    },
+  ];
 
-  function callback0() {
-    console.log('Nothing selected');
-  }
-
-  function callback1(info: ModelNode) {
-    console.log('MODEL  - ', info);
-  }
-
-  function callback2(info: LayerNode) {
-    console.log('LAYER  - ', info);
-  }
-
-  function callback3(info: NeuronNode) {
-    console.log('NEURON - ', info);
-  }
-
-  onMount(() => {
-    setTimeout(() => {
-      nn?.goto('works');
-
-      setTimeout(() => {
-        nn?.goto('education', 'university');
-
-        setTimeout(() => {
-          nn?.goto(
-            'works',
-            'Indra',
-            'Collaboration on Artificial Intelligence modules'
-          );
-
-          setTimeout(() => {
-            nn?.goto(); // reset camera
-          }, 2000);
-
-        }, 2000);
-      }, 2000);
-    }, 2000);
-  });
+  let nn: Nn3dInstance | undefined = $state();
 </script>
 
-<svelte:head>
-  <link rel="icon" href={favicon} />
-</svelte:head>
-
-<div class="background">
+<div style="height: 100vh">
   <Nn3d
     bind:this={nn}
     {models}
-    background={'/background1.png'}
-    onNothingSelect={callback0}
-    onModelSelect={callback1}
-    onLayerSelect={callback2}
-    onNeuronSelect={callback3}
+    showLabels
     neuronOutColor={0x7fb9ff}
-    neuronInColor={0x4defff}
-    lineColor={0x303055}
-    neuronSpacing={2}
-    layerSpacing={2.5}
+    lineColor="#303055"
+    onModelSelect={(model) => console.log("model", model)}
+    onLayerSelect={(modelId, layer) => console.log(modelId, layer)}
+    onNeuronSelect={(modelId, layerId, neuron) =>
+      console.log(modelId, layerId, neuron)}
+    onNothingSelect={() => console.log("overview")}
+    onHover={(info) => console.log("hover", info)}
   />
 </div>
 
-<div class="content">
-  {@render children()}
-</div>
+<button onclick={() => nn?.goto("works", "indra", "ai")}>Show AI</button>
+<button onclick={() => nn?.back()}>Back</button>
+```
 
-<style>
-  .background {
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-  }
+A full example lives in [`src/routes/+page.svelte`](src/routes/+page.svelte)
+(`pnpm dev` to run it).
 
-  .content {
-    position: relative;
-    z-index: 1;
-    color: white;
-    padding: 2rem;
-  }
-</style>
+## Usage without Svelte
+
+```ts
+import { SceneManager } from "@israellopezdeveloper/nn3d";
+
+const scene = new SceneManager(document.getElementById("nn")!, {
+  models,
+  showLabels: true,
+  onNeuronSelect: (modelId, layerId, neuron) => console.log(neuron),
+});
+
+scene.goto("works", "indra");
+scene.update({ lineColor: 0xff0000 }); // rebuilds only when needed
+scene.dispose(); // frees GPU resources and removes the canvas
 ```
 
 ## Data Model
 
-`nn3d` expects a hierarchical structure composed of:
+```ts
+interface ModelNode {
+  id: string;
+  label: string;
+  layers?: LayerNode[];
+}
+interface LayerNode {
+  id: string;
+  label: string;
+  neurons: NeuronNode[];
+}
+interface NeuronNode {
+  id: string;
+  label: string;
+}
+```
 
-- **Models**
-- **Layers**
-- **Neurons**
+Model ids must be unique. Layer ids only need to be unique **within their
+model**, and neuron ids within their layer.
 
-These are represented internally by:
+## Interaction
 
-- `ModelNode`
-- `LayerNode`
-- `NeuronNode`
+| Action                  | Result                                              |
+| ----------------------- | --------------------------------------------------- |
+| Click a model           | Focus the model                                     |
+| Click a layer           | Focus the layer (only layers of the focused model)  |
+| Click a neuron          | Focus the neuron; click a sibling to jump to it     |
+| Click empty space       | Back to the overview                                |
+| `Esc` (canvas focused)  | Go up one level                                     |
 
-Each interaction callback receives the corresponding node metadata, allowing you to:
-
-- Update UI state
-- Display contextual information
-- Trigger navigation or animations
-- Synchronize with external content
+Only primary-button clicks count, and drags are ignored.
 
 ## Programmatic Navigation
 
-The component exposes a `goto()` method for camera navigation:
-
 ```ts
-nn.goto(); // reset view
+nn.goto(); // overview
 nn.goto(modelId);
 nn.goto(modelId, layerId);
 nn.goto(modelId, layerId, neuronId);
+nn.back(); // up one level
+nn.getMode(); // "overview" | "modelFocus" | "layerFocus" | "neuronFocus"
 ```
 
-This allows you to build guided tours, timelines, or narrative-driven visualizations.
+`goto` returns `false` (and does nothing) if an id is not found. Navigating
+programmatically fires the same callbacks as clicking.
 
-## Customization Options
+## Props
 
-| Prop             | Description                 |
-| ---------------- | --------------------------- |
-| `background`     | Background image or texture |
-| `neuronOutColor` | Color for output neurons    |
-| `neuronInColor`  | Color for input neurons     |
-| `lineColor`      | Connection line color       |
-| `neuronSpacing`  | Distance between neurons    |
-| `layerSpacing`   | Distance between layers     |
+All props are reactive: changing `models` (also deep changes to a `$state`
+array) or any visual prop rebuilds the scene; callbacks can change freely.
+
+| Prop             | Type                        | Default      | Description                                          |
+| ---------------- | --------------------------- | ------------ | ---------------------------------------------------- |
+| `models`         | `ModelNode[]`               | —            | Data to render (required)                            |
+| `background`     | `string`                    | —            | Image URL drawn on a plane behind the networks       |
+| `neuronOutColor` | `ColorValue`                | `0x0033ff`   | Outer sphere of each neuron                          |
+| `neuronInColor`  | `ColorValue`                | `0x66ccff`   | Small orbiting inner sphere                          |
+| `neuronFogColor` | `ColorValue`                | `0x0088ff`   | Translucent halo around each neuron                  |
+| `lineColor`      | `ColorValue`                | `0x6ae3ff`   | Connections between layers                           |
+| `highlightColor` | `ColorValue`                | `0x00aaff`   | Box shown when hovering a model or layer             |
+| `neuronSpacing`  | `number`                    | `1.8`        | Distance between neurons of a layer                  |
+| `layerSpacing`   | `number`                    | `2.5`        | Distance between layers                              |
+| `modelGap`       | `number`                    | `10`         | Gap between models in the overview                   |
+| `showLabels`     | `boolean`                   | `false`      | Show labels for the nodes relevant to the view       |
+| `reducedMotion`  | `boolean`                   | OS setting   | Disable idle animations and camera tweens            |
+| `ariaLabel`      | `string`                    | generic text | Accessible description of the canvas                 |
+| `class`, `style` | `string`                    | —            | Passed to the wrapper element                        |
+
+`ColorValue` is anything `THREE.Color` accepts: a hex number, a CSS color
+string or a `Color`.
+
+### Callbacks
+
+| Prop              | Signature                                                     |
+| ----------------- | ------------------------------------------------------------- |
+| `onNothingSelect` | `() => void`                                                  |
+| `onModelSelect`   | `(model: ModelNode) => void`                                  |
+| `onLayerSelect`   | `(modelId: string, layer: LayerNode) => void`                 |
+| `onNeuronSelect`  | `(modelId: string, layerId: string, neuron: NeuronNode) => void` |
+| `onHover`         | `(info: HoverInfo \| null) => void`                          |
+
+### Styling labels
+
+Labels are HTML elements with the classes `nn3d-label` and
+`nn3d-label--model` / `--layer` / `--neuron`. Their defaults are inline
+styles, so override them with `!important`:
+
+```css
+:global(.nn3d-label) {
+  font-size: 14px !important;
+  background: transparent !important;
+}
+```
+
+## Development
+
+```bash
+pnpm install
+pnpm dev     # demo at http://localhost:5173
+pnpm lint
+pnpm check
+pnpm test
+pnpm build   # demo site in build/ and the package in dist/
+```
+
+Publishing: push a `vX.Y.Z` tag matching `package.json`; CI verifies and
+publishes to npm.
 
 ## Use Cases
 

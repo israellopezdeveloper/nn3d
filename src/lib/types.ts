@@ -1,20 +1,7 @@
-import { Color } from "three";
-import type { CameraRig } from "$lib/camera-rig";
-import type { Neuron } from "$lib/objects/neuron";
-import type { Model } from "$lib/objects/model";
-import type { Layer } from "$lib/objects/layer";
+import type { Color } from "three";
 
-export type InteractionConfig = {
-  rig: CameraRig;
-  element: HTMLElement;
-  models: Model[];
-  layers: Layer[];
-  neurons: Neuron[];
-  onNothingSelect?: () => void;
-  onModelSelect?: (info: ModelNode) => void;
-  onLayerSelect?: (modelId: string, info: LayerNode) => void;
-  onNeuronSelect?: (modelId: string, layerId: string, info: NeuronNode) => void;
-};
+/** Any value accepted by `THREE.Color` (hex number, CSS string or Color). */
+export type ColorValue = Color | number | string;
 
 export type CameraMode =
   | "overview"
@@ -22,45 +9,142 @@ export type CameraMode =
   | "layerFocus"
   | "neuronFocus";
 
-export type NeuronNode = {
+export interface NeuronNode {
   id: string;
   label: string;
-};
+}
 
-export type LayerNode = {
+export interface LayerNode {
   id: string;
   label: string;
   neurons: NeuronNode[];
-};
+}
 
-export type ModelNode = {
+export interface ModelNode {
   id: string;
   label: string;
   layers?: LayerNode[];
-};
+}
 
-export type NN3DInterface = {
-  models: ModelNode[];
-  background?: string;
+/** Payload passed to `onHover` describing what is under the pointer. */
+export type HoverInfo =
+  | { kind: "model"; model: ModelNode }
+  | { kind: "layer"; modelId: string; layer: LayerNode }
+  | {
+      kind: "neuron";
+      modelId: string;
+      layerId: string;
+      neuron: NeuronNode;
+    };
 
-  // Colores de neuronas
-  neuronOutColor?: Color | number;
-  neuronInColor?: Color | number;
-  neuronFogColor?: Color | number;
-
-  // Color de líneas
-  lineColor?: Color | number;
-
-  // Color highlight
-  highlightColor?: Color | number;
-
-  // Layout / spacing
-  neuronSpacing?: number;
-  layerSpacing?: number;
-
-  // callbacks opcionales desde el padre
+export interface Nn3dCallbacks {
   onNothingSelect?: () => void;
   onModelSelect?: (info: ModelNode) => void;
   onLayerSelect?: (modelId: string, info: LayerNode) => void;
   onNeuronSelect?: (modelId: string, layerId: string, info: NeuronNode) => void;
-};
+  /** Called with the hovered node, or `null` when the pointer leaves it. */
+  onHover?: (info: HoverInfo | null) => void;
+}
+
+export interface Nn3dVisualOptions {
+  /** URL of an image drawn on a plane behind the networks. */
+  background?: string;
+
+  /** Colour of the outer neuron sphere. */
+  neuronOutColor?: ColorValue;
+  /** Colour of the small orbiting inner sphere. */
+  neuronInColor?: ColorValue;
+  /** Colour of the translucent halo around each neuron. */
+  neuronFogColor?: ColorValue;
+  /** Colour of the connections between layers. */
+  lineColor?: ColorValue;
+  /** Colour of the box shown when hovering a model or a layer. */
+  highlightColor?: ColorValue;
+
+  /** Horizontal distance between neurons of the same layer. */
+  neuronSpacing?: number;
+  /** Vertical distance between layers. */
+  layerSpacing?: number;
+  /** Gap between models in the overview. */
+  modelGap?: number;
+
+  /** Render text labels for the nodes relevant to the current view. */
+  showLabels?: boolean;
+  /**
+   * Disable idle animations. Defaults to the user's
+   * `prefers-reduced-motion` setting.
+   */
+  reducedMotion?: boolean;
+  /** Accessible description of the canvas. */
+  ariaLabel?: string;
+}
+
+export type Nn3dProps = Nn3dVisualOptions &
+  Nn3dCallbacks & {
+    models: ModelNode[];
+  };
+
+/** Methods exposed by a mounted `<Nn3d>` (via `bind:this`). */
+export interface Nn3dInstance {
+  /**
+   * Navigate to a model, layer or neuron by id; no arguments returns to the
+   * overview. Returns `false` if an id was not found.
+   */
+  goto(
+    model?: string | null,
+    layer?: string | null,
+    neuron?: string | null,
+  ): boolean;
+  /** Go one level up (neuron → layer → model → overview). */
+  back(): void;
+  /** Current camera mode. */
+  getMode(): CameraMode;
+}
+
+/** @deprecated Use `Nn3dProps`. Kept for backwards compatibility. */
+export type NN3DInterface = Nn3dProps;
+
+export const DEFAULTS = {
+  neuronOutColor: 0x0033ff,
+  neuronInColor: 0x66ccff,
+  neuronFogColor: 0x0088ff,
+  lineColor: 0x6ae3ff,
+  highlightColor: 0x00aaff,
+  neuronSpacing: 1.8,
+  layerSpacing: 2.5,
+  modelGap: 10,
+  showLabels: false,
+  ariaLabel: "Interactive 3D neural network visualization",
+} as const satisfies Required<
+  Omit<Nn3dVisualOptions, "background" | "reducedMotion">
+>;
+
+/** Visual options with every default applied. */
+export type ResolvedOptions = Required<
+  Omit<Nn3dVisualOptions, "background" | "reducedMotion">
+> & { background?: string; reducedMotion: boolean };
+
+export function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+export function resolveOptions(opts: Nn3dVisualOptions): ResolvedOptions {
+  return {
+    background: opts.background,
+    neuronOutColor: opts.neuronOutColor ?? DEFAULTS.neuronOutColor,
+    neuronInColor: opts.neuronInColor ?? DEFAULTS.neuronInColor,
+    neuronFogColor: opts.neuronFogColor ?? DEFAULTS.neuronFogColor,
+    lineColor: opts.lineColor ?? DEFAULTS.lineColor,
+    highlightColor: opts.highlightColor ?? DEFAULTS.highlightColor,
+    neuronSpacing: opts.neuronSpacing ?? DEFAULTS.neuronSpacing,
+    layerSpacing: opts.layerSpacing ?? DEFAULTS.layerSpacing,
+    modelGap: opts.modelGap ?? DEFAULTS.modelGap,
+    showLabels: opts.showLabels ?? DEFAULTS.showLabels,
+    reducedMotion: opts.reducedMotion ?? prefersReducedMotion(),
+    ariaLabel: opts.ariaLabel ?? DEFAULTS.ariaLabel,
+  };
+}

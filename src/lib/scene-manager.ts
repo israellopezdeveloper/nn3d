@@ -1,299 +1,454 @@
 import * as THREE from "three";
+import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { CameraRig } from "$lib/camera-rig";
-import { ModelFactory, type ModelResult } from "$lib/model-factory";
 import { InteractionManager } from "$lib/interaction-manager";
-import type { ModelNode, NN3DInterface } from "$lib/types";
-import type { Neuron } from "$lib/objects/neuron";
-import type { Model } from "$lib/objects/model";
-import type { Layer } from "$lib/objects/layer";
+import { LabelSet } from "$lib/labels";
+import { Model } from "$lib/objects/model";
+import { NeuronResources } from "$lib/objects/neuron";
+import {
+  resolveOptions,
+  type CameraMode,
+  type ModelNode,
+  type Nn3dCallbacks,
+  type Nn3dVisualOptions,
+  type ResolvedOptions,
+} from "$lib/types";
 
+export type SceneManagerConfig = Nn3dVisualOptions & {
+  models: ModelNode[];
+  /**
+   * Callbacks, either as an object or as a getter that is read on every
+   * event (handy when they may change after construction).
+   */
+  callbacks?: Nn3dCallbacks | (() => Nn3dCallbacks);
+} & Nn3dCallbacks;
+
+const HANDLER_KEYS = [
+  "onNothingSelect",
+  "onModelSelect",
+  "onLayerSelect",
+  "onNeuronSelect",
+  "onHover",
+] as const;
+const CALLBACK_KEYS = ["callbacks", ...HANDLER_KEYS] as const;
+
+const MAX_PIXEL_RATIO = 2;
+const MAX_FRAME_DELTA = 0.1; // seconds
+
+/**
+ * Framework-agnostic core: owns the renderer, scene, camera and render loop
+ * and renders `models` into `container`.
+ */
 export class SceneManager {
-  private _container: HTMLElement;
+  private readonly container: HTMLElement;
+  private readonly scene = new THREE.Scene();
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly rootGroup = new THREE.Group();
+  private readonly rig: CameraRig;
+  private readonly interaction: InteractionManager;
+  private getCallbacks: () => Nn3dCallbacks = () => ({});
 
-  private _interaction: InteractionManager;
-  private readonly _handleResizeBound: () => void;
+  private options: ResolvedOptions;
+  private modelNodes: ModelNode[];
+  private modelsKey: string;
 
-  private _scene: THREE.Scene;
-  private _renderer: THREE.WebGLRenderer;
-  private _rig: CameraRig;
+  private models: Model[] = [];
+  private resources: NeuronResources | null = null;
+  private background: THREE.Mesh<
+    THREE.PlaneGeometry,
+    THREE.MeshBasicMaterial
+  > | null = null;
 
-  private _rootGroup: THREE.Group;
-  private _panelResults: ModelResult[] = [];
-  private _panelWidths: number[] = [];
+  private labelRenderer: CSS2DRenderer | null = null;
+  private labels: LabelSet | null = null;
 
-  private _models: Model[] = [];
-  private _layers: Layer[] = [];
-  private _neurons: Neuron[] = [];
+  private resizeObserver: ResizeObserver | null = null;
+  private visibilityObserver: IntersectionObserver | null = null;
+  private inViewport = true;
 
-  private _animationId: number = 0;
+  private frameId = 0;
+  private running = false;
+  private lastFrame = 0;
+  private elapsed = 0;
+  private disposed = false;
 
-  private _backgroundMesh: THREE.Mesh | null = null;
-  private readonly _config: NN3DInterface;
+  constructor(container: HTMLElement, config: SceneManagerConfig) {
+    this.container = container;
+    this.options = resolveOptions(config);
+    this.modelNodes = config.models;
+    this.modelsKey = JSON.stringify(config.models);
 
-  constructor(container: HTMLElement, config: NN3DInterface) {
-    this._container = container;
-    this._config = config;
+    this.setCallbacks(config);
 
-    // 1. Setup básico
-    this._scene = new THREE.Scene();
-    const rect = container.getBoundingClientRect();
+    // Renderer
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO),
+    );
+    const canvas = this.renderer.domElement;
+    canvas.style.display = "block";
+    canvas.style.outline = "none";
+    canvas.tabIndex = 0;
+    canvas.setAttribute("role", "img");
+    canvas.setAttribute("aria-label", this.options.ariaLabel);
+    container.appendChild(canvas);
 
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    this._renderer.setSize(container.clientWidth, container.clientHeight);
-    this._renderer.setPixelRatio(window.devicePixelRatio);
-    container.appendChild(this._renderer.domElement);
-
+    // Scene
     this.setupLights();
+    this.scene.add(this.rootGroup);
 
-    // Grupo raíz que contiene todos los paneles
-    this._rootGroup = new THREE.Group();
-    this._rootGroup.visible = false;
-    this._rootGroup.castShadow = false;
-    this._rootGroup.receiveShadow = false;
-    this._scene.add(this._rootGroup);
-
-    this.buildModels(this._config.models);
-    if (this._config.background) {
-      this._createBackground(this._config.background);
-    }
-    if (this._backgroundMesh) this._scene.add(this._backgroundMesh);
-
-    // Una vez construidos todos, los distribuimos en horizontal
-    this.layoutPanelsHorizontally(10); // gap fijo entre paneles (ajusta a gusto)
-
-    // Cámara/rígido: todo lo relacionado con cámara vive aquí
-    this._rig = new CameraRig({
-      rootGroup: this._rootGroup,
-      viewportWidth: rect.width,
-      viewportHeight: rect.height,
+    const { width, height } = this.size();
+    this.rig = new CameraRig({
+      rootGroup: this.rootGroup,
+      viewportWidth: width,
+      viewportHeight: height,
       fov: 70,
       near: 0.1,
       far: 200,
-    });
-    this._rig.focusOverview(this._rootGroup);
-
-    // InteractionManager se encarga de hover/click + raycaster
-    this._interaction = new InteractionManager({
-      rig: this._rig,
-      element: this._renderer.domElement,
-      models: this._models,
-      layers: this._layers,
-      neurons: this._neurons,
-      onNothingSelect: this._config.onNothingSelect,
-      onModelSelect: this._config.onModelSelect,
-      onLayerSelect: this._config.onLayerSelect,
-      onNeuronSelect: this._config.onNeuronSelect,
+      reducedMotion: this.options.reducedMotion,
     });
 
-    // Resize
-    this._handleResizeBound = () => this.onResize();
-    this.onResize();
-    window.addEventListener("resize", this._handleResizeBound);
+    this.interaction = new InteractionManager({
+      rig: this.rig,
+      element: canvas,
+      models: this.models,
+      callbacks: () => this.getCallbacks(),
+      onFocusChange: (mode, focused) => this.labels?.update(mode, focused),
+    });
 
-    // Mostrar root cuando ya está todo listo (si quieres mantenerlo oculto por diseño, quita esto)
-    this._rootGroup.visible = true;
+    this.build();
+    this.setLabelsEnabled(this.options.showLabels);
+    this.applySize();
+    this.rig.focusOverview();
+    this.observe();
+    this.start();
+  }
 
-    // 4. Empezar loop
-    this.animate();
+  // ------------------------------------------------------------ public API
+
+  /**
+   * Navigate by ids. Returns `false` if any id was not found.
+   * Layer/neuron ids are resolved inside their parent.
+   */
+  goto(
+    modelId: string | null = null,
+    layerId: string | null = null,
+    neuronId: string | null = null,
+  ): boolean {
+    return this.interaction.goto(modelId, layerId, neuronId);
+  }
+
+  /** Go one level up the hierarchy. */
+  back(): void {
+    this.interaction.back();
+  }
+
+  getCurrentMode(): CameraMode {
+    return this.interaction.getCurrentMode();
   }
 
   /**
-   * Crea un plano de fondo en el mundo, detrás de todos los paneles,
-   * con la textura indicada.
+   * Apply new options. Rebuilds the networks only when something that
+   * affects geometry or materials changed.
    */
-  private _createBackground(background: string) {
-    const box = new THREE.Box3().setFromObject(this._rootGroup);
+  update(config: Partial<SceneManagerConfig>): void {
+    if (this.disposed) return;
 
-    const size = new THREE.Vector3();
-    const center = new THREE.Vector3();
-    box.getSize(size);
-    box.getCenter(center);
+    const next = resolveOptions({ ...this.options, ...config });
+    const models = config.models ?? this.modelNodes;
+    const modelsKey =
+      config.models === undefined ? this.modelsKey : JSON.stringify(models);
 
-    // Valores por defecto por si aún no hay nada en el rootGroup
-    const width = (size.x || 10) * 10;
-    const height = (size.y || 10) * 10;
+    const needsRebuild =
+      modelsKey !== this.modelsKey ||
+      (
+        [
+          "background",
+          "neuronOutColor",
+          "neuronInColor",
+          "neuronFogColor",
+          "lineColor",
+          "highlightColor",
+          "neuronSpacing",
+          "layerSpacing",
+          "modelGap",
+          "reducedMotion",
+        ] as const
+      ).some((k) => !sameValue(next[k], this.options[k]));
 
-    const textureLoader = new THREE.TextureLoader();
-    const texture = textureLoader.load(background);
+    const labelsChanged = next.showLabels !== this.options.showLabels;
 
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.RepeatWrapping;
-    texture.repeat.set(1, 1);
+    if (CALLBACK_KEYS.some((k) => k in config)) this.setCallbacks(config);
 
-    const geo = new THREE.PlaneGeometry(width, height);
-    const mat = new THREE.MeshBasicMaterial({
-      map: texture,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-    });
+    this.options = next;
+    this.modelNodes = models;
+    this.modelsKey = modelsKey;
 
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(center.x, center.y, -20);
+    this.renderer.domElement.setAttribute("aria-label", next.ariaLabel);
+    this.rig.reducedMotion = next.reducedMotion;
 
-    this._backgroundMesh = mesh;
+    if (needsRebuild) {
+      this.build();
+      this.rig.focusOverview();
+    }
+    if (needsRebuild || labelsChanged) {
+      this.setLabelsEnabled(next.showLabels);
+    }
   }
 
-  private setupLights() {
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+
+    this.stop();
+    this.resizeObserver?.disconnect();
+    this.visibilityObserver?.disconnect();
+    window.removeEventListener("resize", this.handleResize);
+    document.removeEventListener("visibilitychange", this.handleVisibility);
+
+    this.interaction.dispose();
+    this.rig.dispose();
+    this.setLabelsEnabled(false);
+    this.clearModels();
+
+    this.scene.clear();
+    this.renderer.dispose();
+    this.renderer.forceContextLoss();
+    this.renderer.domElement.remove();
+  }
+
+  private setCallbacks(config: Partial<SceneManagerConfig>): void {
+    const cb = config.callbacks;
+    if (typeof cb === "function") {
+      this.getCallbacks = cb;
+      return;
+    }
+    const merged: Nn3dCallbacks = { ...cb };
+    for (const k of HANDLER_KEYS) {
+      if (config[k]) Object.assign(merged, { [k]: config[k] });
+    }
+    this.getCallbacks = () => merged;
+  }
+
+  // ------------------------------------------------------------- building
+
+  private setupLights(): void {
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
     dirLight.position.set(3, 5, 8);
-    this._scene.add(dirLight);
-
-    const ambLight = new THREE.AmbientLight(0xffffff, 0.5);
-    this._scene.add(ambLight);
+    this.scene.add(dirLight);
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.5));
   }
 
-  private buildModels(models: ModelNode[]) {
-    const panelFactory = new ModelFactory();
+  private build(): void {
+    this.clearModels();
 
-    models.forEach((model, i) => {
-      const panelResult: ModelResult = panelFactory.createNN(
-        model,
-        i,
-        models.length,
-        false,
-        this._config,
-      );
-      this._panelResults.push(panelResult);
+    const o = this.options;
+    const resources = new NeuronResources(
+      o.neuronOutColor,
+      o.neuronInColor,
+      o.neuronFogColor,
+    );
+    this.resources = resources;
 
-      this._models.push(panelResult.model);
-      this._layers.push(...panelResult.layers);
-      this._neurons.push(...panelResult.neurons);
-
-      this._rootGroup.add(panelResult.group);
-
-      const box = new THREE.Box3().setFromObject(panelResult.group);
-      const size = new THREE.Vector3();
-      box.getSize(size);
-      this._panelWidths.push(size.x || 10);
-    });
-  }
-
-  private layoutPanelsHorizontally(gap: number) {
-    const totalWidth =
-      this._panelWidths.reduce((acc, w) => acc + w, 0) +
-      gap * (this._panelResults.length - 1);
-
-    let cursorX = -totalWidth / 2;
-
-    this._panelResults.forEach((panelResult, i) => {
-      const w = this._panelWidths[i];
-      const centerX = cursorX + w / 2;
-
-      panelResult.group.position.x = centerX;
-
-      cursorX += w + gap;
-    });
-  }
-
-  private onResize() {
-    const rect = this._container.getBoundingClientRect();
-
-    this._rig.resize(rect.width, rect.height);
-    this._renderer.setSize(rect.width, rect.height);
-
-    const focused = this._interaction.getFocused();
-
-    if (this._interaction.getCurrentMode() === "overview") {
-      this._rig.focusOverview();
-    } else if (focused) {
-      this._rig.focusOnObject(focused, this._interaction.getCurrentMode());
-    }
-  }
-
-  private animate = () => {
-    this._animationId = requestAnimationFrame(this.animate);
-
-    this._rig.update(performance.now());
-    this._renderer.render(this._scene, this._rig.camera);
-  };
-
-  public dispose() {
-    cancelAnimationFrame(this._animationId);
-
-    window.removeEventListener("resize", this._handleResizeBound);
-    this._interaction.dispose();
-
-    for (const n of this._neurons) {
-      (n as unknown as { dispose?: () => void }).dispose?.();
-    }
-
-    this._renderer.dispose();
-
-    this._scene.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (mesh.geometry) mesh.geometry.dispose();
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => m.dispose());
-      } else if (mesh.material) {
-        mesh.material.dispose();
-      }
-    });
-
-    if (this._backgroundMesh) {
-      this._backgroundMesh.geometry.dispose();
-      (this._backgroundMesh.material as THREE.Material).dispose();
-      this._backgroundMesh = null;
-    }
-  }
-
-  public goto(
-    modelID: string | null = null,
-    layerID: string | null = null,
-    neuronID: string | null = null,
-  ) {
-    if (!modelID) {
-      this._interaction.setMode("overview");
-      this._rig.focusOverview();
-      if (this._config.onNothingSelect) {
-        this._config.onNothingSelect();
-      }
-      return;
-    }
-
-    if (!layerID) {
-      const model: Model | undefined = this._models.find(
-        (m) => m.name === modelID,
-      );
-      if (!model) return;
-
-      this._interaction.setMode("modelFocus", model);
-      this._rig.focusOnObject(model, "modelFocus");
-      if (this._config.onModelSelect) {
-        this._config.onModelSelect(model.getUserData());
-      }
-      return;
-    }
-
-    if (!neuronID) {
-      const layer: Layer | undefined = this._layers.find(
-        (l) => l.name === layerID,
-      );
-      if (!layer) return;
-
-      this._interaction.setMode("layerFocus", layer);
-      const model: Model = layer.parent as Model;
-      this._rig.focusOnObject(layer, "layerFocus");
-      if (this._config.onLayerSelect) {
-        this._config.onLayerSelect(model.name, layer.getUserData());
-      }
-      return;
-    }
-
-    // Neuron focus
-    const neuron: Neuron | undefined = this._neurons.find(
-      (n) => n.name === neuronID,
+    this.models = this.modelNodes.map(
+      (node) =>
+        new Model(node, {
+          neuronSpacing: o.neuronSpacing,
+          layerSpacing: o.layerSpacing,
+          lineColor: o.lineColor,
+          highlightColor: o.highlightColor,
+          resources,
+          reducedMotion: o.reducedMotion,
+        }),
     );
 
-    if (!neuron) return;
+    this.layoutHorizontally(o.modelGap);
+    for (const m of this.models) this.rootGroup.add(m);
 
-    this._interaction.setMode("neuronFocus", neuron);
-    this._rig.focusOnObject(neuron, "neuronFocus");
-    const layer: Layer = neuron.parent as Layer;
-    const model: Model = layer.parent as Model;
-    if (this._config.onNeuronSelect) {
-      this._config.onNeuronSelect(model.name, layer.name, neuron.getUserData());
+    if (o.background) this.createBackground(o.background);
+    this.interaction.setModels(this.models);
+  }
+
+  private clearModels(): void {
+    this.labels?.dispose();
+    this.labels = null;
+
+    for (const m of this.models) {
+      m.dispose();
+      m.removeFromParent();
+    }
+    this.models = [];
+
+    this.resources?.dispose();
+    this.resources = null;
+
+    if (this.background) {
+      this.background.geometry.dispose();
+      this.background.material.map?.dispose();
+      this.background.material.dispose();
+      this.background.removeFromParent();
+      this.background = null;
     }
   }
+
+  private layoutHorizontally(gap: number): void {
+    const widths = this.models.map((m) => {
+      const box = new THREE.Box3().setFromObject(m);
+      return box.getSize(new THREE.Vector3()).x || 10;
+    });
+    const total =
+      widths.reduce((acc, w) => acc + w, 0) +
+      gap * Math.max(0, widths.length - 1);
+
+    let cursor = -total / 2;
+    this.models.forEach((m, i) => {
+      m.position.set(cursor + widths[i] / 2, 0, 0);
+      cursor += widths[i] + gap;
+    });
+  }
+
+  /** A textured plane behind the networks. */
+  private createBackground(url: string): void {
+    this.rootGroup.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.rootGroup);
+    const size = box.isEmpty()
+      ? new THREE.Vector3(10, 10, 0)
+      : box.getSize(new THREE.Vector3());
+    const center = box.isEmpty()
+      ? new THREE.Vector3()
+      : box.getCenter(new THREE.Vector3());
+
+    const texture = new THREE.TextureLoader().load(url);
+    texture.colorSpace = THREE.SRGBColorSpace;
+
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry((size.x || 10) * 10, (size.y || 10) * 10),
+      new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      }),
+    );
+    mesh.position.set(center.x, center.y, -20);
+    mesh.raycast = () => undefined;
+    this.background = mesh;
+    this.scene.add(mesh);
+  }
+
+  private setLabelsEnabled(enabled: boolean): void {
+    this.labels?.dispose();
+    this.labels = null;
+
+    if (!enabled) {
+      this.labelRenderer?.domElement.remove();
+      this.labelRenderer = null;
+      return;
+    }
+
+    if (!this.labelRenderer) {
+      this.labelRenderer = new CSS2DRenderer();
+      const el = this.labelRenderer.domElement;
+      el.style.position = "absolute";
+      el.style.inset = "0";
+      el.style.pointerEvents = "none";
+      if (getComputedStyle(this.container).position === "static") {
+        this.container.style.position = "relative";
+      }
+      this.container.appendChild(el);
+      const { width, height } = this.size();
+      this.labelRenderer.setSize(width, height);
+    }
+
+    this.labels = new LabelSet(this.models);
+    this.labels.update(
+      this.interaction.getCurrentMode(),
+      this.interaction.getFocused(),
+    );
+  }
+
+  // ------------------------------------------------------ size & visibility
+
+  private size(): { width: number; height: number } {
+    return {
+      width: this.container.clientWidth,
+      height: this.container.clientHeight,
+    };
+  }
+
+  private applySize(): void {
+    const { width, height } = this.size();
+    this.rig.resize(width, height);
+    this.renderer.setSize(width, height);
+    this.labelRenderer?.setSize(width, height);
+  }
+
+  private readonly handleResize = (): void => {
+    this.applySize();
+    this.interaction.refocus();
+  };
+
+  private readonly handleVisibility = (): void => {
+    this.syncRunning();
+  };
+
+  private observe(): void {
+    if (typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(this.handleResize);
+      this.resizeObserver.observe(this.container);
+    } else {
+      window.addEventListener("resize", this.handleResize);
+    }
+
+    if (typeof IntersectionObserver !== "undefined") {
+      this.visibilityObserver = new IntersectionObserver((entries) => {
+        this.inViewport = entries.some((e) => e.isIntersecting);
+        this.syncRunning();
+      });
+      this.visibilityObserver.observe(this.container);
+    }
+
+    document.addEventListener("visibilitychange", this.handleVisibility);
+  }
+
+  // ----------------------------------------------------------- render loop
+
+  private syncRunning(): void {
+    if (this.inViewport && !document.hidden) this.start();
+    else this.stop();
+  }
+
+  private start(): void {
+    if (this.running || this.disposed) return;
+    this.running = true;
+    this.lastFrame = performance.now();
+    this.frameId = requestAnimationFrame(this.loop);
+  }
+
+  private stop(): void {
+    this.running = false;
+    cancelAnimationFrame(this.frameId);
+  }
+
+  private readonly loop = (now: number): void => {
+    if (!this.running) return;
+    this.frameId = requestAnimationFrame(this.loop);
+
+    const delta = Math.min(
+      Math.max((now - this.lastFrame) / 1000, 0),
+      MAX_FRAME_DELTA,
+    );
+    this.lastFrame = now;
+    this.elapsed += delta;
+
+    for (const m of this.models) m.tick(this.elapsed, delta);
+    this.rig.update();
+    this.renderer.render(this.scene, this.rig.camera);
+    this.labelRenderer?.render(this.scene, this.rig.camera);
+  };
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a instanceof THREE.Color && b instanceof THREE.Color) return a.equals(b);
+  return a === b;
 }

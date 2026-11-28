@@ -1,4 +1,4 @@
-name: CI Main Branch
+name: Publish to npm
 
 on:
   push:
@@ -6,40 +6,39 @@ on:
       - "v*.*.*"
 
 permissions:
-  id-token: write
   contents: read
 
 jobs:
-  publish-npm:
-    name: Generate and push images
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish package
+    needs: verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing / provenance
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-      with:
-        submodules: true
-        fetch-depth: 0
-        recursive: true
-          
-    - name: Setup Node (latest LTS)
-      uses: actions/setup-node@v4
-      with:
-        node-version: "lts/*"
-        registry-url: "https://registry.npmjs.org"
+      - uses: actions/checkout@v4
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@v4
-      with:
-        version: latest
+      - uses: pnpm/action-setup@v4
 
-    - name: Install dependencies
-      run: pnpm install --no-frozen-lockfile
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
 
-    - name: Build
-      run: pnpm build
+      - run: pnpm install --frozen-lockfile
 
-    - name: Pack (sanity check)
-      run: pnpm prepack
+      - name: Check tag matches package.json version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version" >&2
+            exit 1
+          fi
 
-    - name: Publish
-      run: npm publish --access public
+      # `npm publish` runs the "prepack" script (svelte-package + publint).
+      - run: npm publish --access public --provenance
