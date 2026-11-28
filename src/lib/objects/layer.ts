@@ -1,6 +1,7 @@
 import type { ColorValue, LayerNode } from "$lib/types";
 import { Neuron, type NeuronResources } from "$lib/objects/neuron";
 import { Hoverable } from "$lib/objects/hoverable";
+import { hashString } from "$lib/objects/fx";
 
 export interface LayerOptions {
   /** Neurons of the widest layer in the model, so all layers align. */
@@ -23,10 +24,14 @@ export class Layer extends Hoverable {
     this.userData = node;
 
     for (const neuronNode of node.neurons) {
+      // Neuron ids repeat across layers, so seed with layer + neuron id to
+      // keep atoms in different layers out of sync.
       const neuron = new Neuron(
         neuronNode,
         opts.resources,
         opts.reducedMotion ?? false,
+        hashString(`${node.id}/${neuronNode.id}`),
+        neuronNode.image ?? node.image,
       );
       this.nnNeurons.push(neuron);
       this.add(neuron);

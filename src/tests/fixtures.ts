@@ -24,7 +24,10 @@ export function makeNodes(): ModelNode[] {
   ];
 }
 
-export function makeModels(nodes = makeNodes()) {
+export function makeModels(
+  nodes = makeNodes(),
+  opts: { reducedMotion?: boolean } = {},
+) {
   const resources = new NeuronResources(0x0033ff, 0x66ccff, 0x0088ff);
   const root = new THREE.Group();
   const models = nodes.map(
@@ -35,7 +38,7 @@ export function makeModels(nodes = makeNodes()) {
         lineColor: 0x6ae3ff,
         highlightColor: 0xff00ff,
         resources,
-        reducedMotion: true,
+        reducedMotion: opts.reducedMotion ?? true,
       }),
   );
   models.forEach((m, i) => {
